@@ -1,0 +1,19 @@
+# 原神任务配音助手 - 依赖包
+
+# OCR识别
+paddleocr>=2.7.0
+paddlepaddle==2.6.2
+numpy==1.26.4
+
+# TTS语音合成
+edge-tts>=6.0.0  # 微软Edge语音合成
+
+# 截图
+mss>=9.0.0
+Pillow>=10.0.0
+
+# 音频播放
+pygame>=2.5.0
+
+# 图像处理
+opencv-python>=4.8.0
