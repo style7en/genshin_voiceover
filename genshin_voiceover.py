@@ -21,6 +21,20 @@ import logging
 from tkinter import Tk, Toplevel, Canvas, Label, Frame, Button, Text, messagebox
 
 # ================= 依赖检查 =================
+# Windows: 注册 pip 安装的 NVIDIA CUDA/cuDNN 库到 DLL 搜索路径（必须在 import paddle 前）
+if sys.platform == 'win32':
+    try:
+        import site
+        for site_dir in site.getsitepackages():
+            nvidia_root = os.path.join(site_dir, 'nvidia')
+            if os.path.isdir(nvidia_root):
+                for sub in os.listdir(nvidia_root):
+                    bin_dir = os.path.join(nvidia_root, sub, 'bin')
+                    if os.path.isdir(bin_dir):
+                        os.add_dll_directory(bin_dir)
+    except Exception:
+        pass
+
 try:
     import mss
     import numpy as np
@@ -145,7 +159,7 @@ class ScreenshotCapture:
 
     def _get_sct(self):
         if not hasattr(self._sct_local, 'sct'):
-            self._sct_local.sct = mss.mss()
+            self._sct_local.sct = mss.MSS()
             self._cached_monitors = self._sct_local.sct.monitors
         return self._sct_local.sct
 
@@ -178,7 +192,7 @@ class OCREngine:
             if self._ready: return True
             try:
                 logger.info("📦 正在初始化 PaddleOCR 模型...")
-                self._ocr = PaddleOCR(use_angle_cls=True, lang=self.lang, use_gpu=False, show_log=False)
+                self._ocr = PaddleOCR(use_textline_orientation=True, lang=self.lang)
                 self._ready = True
                 logger.info("✅ OCR 初始化完成")
                 return True
@@ -190,44 +204,60 @@ class OCREngine:
         if not self._ready:
             if not self.initialize(): return ""
         try:
-            res = self._ocr.ocr(image)
-            if not res or not res[0]: return ""
-            texts = [line[1][0] for line in res[0] if line and line[1][1] > 0.75]
+            res = self._ocr.predict(image)
+            if not res: return ""
+            texts = []
+            for page in res:
+                rec_texts = page.get("rec_texts", [])
+                rec_scores = page.get("rec_scores", [])
+                for t, s in zip(rec_texts, rec_scores):
+                    if s > 0.75:
+                        texts.append(t)
             return " ".join(texts)
         except Exception as e:
             logger.error(f"OCR 识别异常: {e}")
             return ""
 
 class TTSEngine:
-    """Edge TTS 封装：异步合成 + 安全返回"""
+    """Edge TTS 封装：异步合成 + 内存返回（无临时文件泄漏）"""
     def __init__(self, config):
         self.voice = config.get("tts_voice", "zh-CN-XiaoxiaoNeural")
         self.rate = config.get("tts_rate", 0)
         self.volume = config.get("tts_volume", 0)
 
-    def synthesize(self, text: str) -> tuple[bytes, str] | None:
+    def synthesize(self, text: str) -> bytes | None:
+        """合成语音，返回音频数据（bytes），不产生临时文件残留"""
         if not text: return None
+        tmp_path = None
         try:
             rate_str = f"{self.rate:+d}%"
             vol_str = f"{self.volume:+d}%"
             comm = edge_tts.Communicate(text, self.voice, rate=rate_str, volume=vol_str)
             tmp_fd, tmp_path = tempfile.mkstemp(suffix='.mp3', prefix='gvo_tts_')
             os.close(tmp_fd)
+
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             try:
                 loop.run_until_complete(comm.save(tmp_path))
                 with open(tmp_path, 'rb') as f:
                     data = f.read()
-                return data, tmp_path
+                return data
             finally:
                 loop.close()
         except Exception as e:
             logger.error(f"TTS 合成失败: {e}")
             return None
+        finally:
+            # 确保临时文件被删除
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except Exception:
+                    pass
 
 class AudioPlayer:
-    """Pygame 音频播放器：独立临时目录 + 安全清理"""
+    """Pygame 音频播放器：独立临时目录 + 自动清理"""
     def __init__(self):
         try:
             pygame.mixer.init(frequency=24000, size=-16, channels=1, buffer=1024)
@@ -236,14 +266,25 @@ class AudioPlayer:
             logger.error(f"音频初始化失败: {e}")
             self._ready = False
         self._temp_dir = tempfile.mkdtemp(prefix="gvo_audio_")
+        self._current_file = None  # 当前播放的临时文件路径
         threading.Thread(target=self._cleanup_loop, daemon=True).start()
 
-    def play(self, audio_data: bytes, temp_path: str):
+    def play(self, audio_data: bytes):
+        """播放音频数据（自动创建临时文件并在播放结束后清理）"""
         if not self._ready or not audio_data: return
         try:
+            # 停止当前播放并清理上一个临时文件
             pygame.mixer.music.stop()
             pygame.mixer.music.unload()
-            pygame.mixer.music.load(temp_path)
+            self._cleanup_current()
+
+            # 在专用临时目录创建新文件
+            tmp_fd, tmp_path = tempfile.mkstemp(suffix='.mp3', dir=self._temp_dir)
+            with os.fdopen(tmp_fd, 'wb') as f:
+                f.write(audio_data)
+
+            self._current_file = tmp_path
+            pygame.mixer.music.load(tmp_path)
             pygame.mixer.music.play()
         except Exception as e:
             logger.error(f"播放失败: {e}")
@@ -251,14 +292,29 @@ class AudioPlayer:
     def stop(self):
         if self._ready:
             pygame.mixer.music.stop()
+            pygame.mixer.music.unload()
+            self._cleanup_current()
+
+    def _cleanup_current(self):
+        """清理当前播放的临时文件"""
+        if self._current_file and os.path.exists(self._current_file):
+            try:
+                os.unlink(self._current_file)
+            except Exception:
+                pass
+            self._current_file = None
 
     def _cleanup_loop(self):
+        """定期清理临时目录中的过期文件"""
         while True:
             time.sleep(30)
             try:
                 if os.path.exists(self._temp_dir):
                     for f in os.listdir(self._temp_dir):
                         path = os.path.join(self._temp_dir, f)
+                        # 跳过当前正在播放的文件
+                        if path == self._current_file:
+                            continue
                         if time.time() - os.path.getmtime(path) > 30:
                             os.unlink(path)
             except Exception:
@@ -372,10 +428,9 @@ class VoiceOverController:
             except queue.Empty:
                 continue
             try:
-                result = self.tts.synthesize(text)
-                if result:
-                    audio_data, temp_path = result
-                    self.audio.play(audio_data, temp_path)
+                audio_data = self.tts.synthesize(text)
+                if audio_data:
+                    self.audio.play(audio_data)
             except Exception as e:
                 logger.error(f"TTS 处理失败: {e}")
             finally:
@@ -383,9 +438,9 @@ class VoiceOverController:
 
     def test_voice(self) -> bool:
         self.audio.stop()
-        res = self.tts.synthesize("旅行者，前面的区域，以后再来探索吧！")
-        if res:
-            self.audio.play(*res)
+        audio_data = self.tts.synthesize("旅行者，前面的区域，以后再来探索吧！")
+        if audio_data:
+            self.audio.play(audio_data)
             return True
         return False
 
@@ -410,11 +465,10 @@ class RegionSelector:
         self.canvas.bind("<B1-Motion>", self._on_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.win.bind("<Escape>", lambda e: self._cancel())
-        self.win.bind("<Return>", lambda e: self._confirm())
 
         hint_bg = Frame(self.win, bg="#222222", bd=0)
         hint_bg.place(relx=0.5, rely=0.06, anchor="center")
-        Label(hint_bg, text="🖱️ 拖动框选字幕区域 | ⏎ Enter 确认 | ESC 取消",
+        Label(hint_bg, text="🖱️ 拖动框选字幕区域 | ESC 取消",
               font=("Microsoft YaHei", 13, "bold"), fg="white", bg="#222222").pack(padx=12, pady=6)
         self.rect = None
 
@@ -436,12 +490,7 @@ class RegionSelector:
 
     def _on_release(self, event):
         self.end_x, self.end_y = event.x, event.y
-
-    def _cancel(self):
-        self.win.destroy()
-
-    def _confirm(self):
-        if self.has_selection and abs(self.start_x - self.end_x) > 10 and abs(self.start_y - self.end_y) > 10:
+        if abs(self.start_x - self.end_x) > 10 and abs(self.start_y - self.end_y) > 10:
             x1, y1 = min(self.start_x, self.end_x), min(self.start_y, self.end_y)
             x2, y2 = max(self.start_x, self.end_x), max(self.start_y, self.end_y)
             self.win.destroy()
@@ -516,7 +565,7 @@ class MainWindow:
         RegionSelector(self.root, on_sel)
 
     def _fullscreen(self):
-        mon = mss.mss().monitors[1] if len(mss.mss().monitors) > 1 else mss.mss().monitors[0]
+        mon = mss.MSS().monitors[1] if len(mss.MSS().monitors) > 1 else mss.MSS().monitors[0]
         reg = (0, 0, mon["width"], mon["height"])
         self.controller.set_region(*reg)
         self.config.set("region", list(reg))
@@ -594,7 +643,7 @@ def check_deps():
         except ImportError: missing.append(pkg)
     if missing:
         logger.error(f"❌ 缺少依赖: {', '.join(missing)}")
-        logger.info("💡 请执行: pip install mss numpy opencv-python Pillow pygame edge-tts paddlepaddle paddleocr")
+        logger.info("💡 请执行: uv sync")
         return False
     return True
 

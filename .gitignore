@@ -23,11 +23,15 @@ wheels/
 .installed.cfg
 *.egg
 
+# uv
+.venv/
+.uv/
+uv.lock
+
 # 虚拟环境
 venv/
 ENV/
 env/
-.venv/
 
 # IDE
 .idea/

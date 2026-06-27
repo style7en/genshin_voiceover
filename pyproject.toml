@@ -1,0 +1,32 @@
+[project]
+name = "genshin-voiceover"
+version = "2.1.0"
+description = "原神任务配音助手 - 自动识别游戏字幕并生成语音配音"
+requires-python = ">=3.10"
+dependencies = [
+    "paddleocr>=3.0.0",
+    "paddlepaddle-gpu>=3.0.0",
+    "numpy==1.26.4",
+    "edge-tts>=6.0.0",
+    "mss>=9.0.0",
+    "Pillow>=10.0.0",
+    "pygame>=2.5.0",
+    "opencv-contrib-python>=4.8.0",
+    "setuptools>=82.0.1",
+    "nvidia-cudnn-cu12>=9.5.1.17",
+]
+
+[tool.uv]
+dev-dependencies = []
+package = true
+
+[tool.uv.sources]
+paddlepaddle-gpu = { index = "paddle-gpu" }
+
+[[tool.uv.index]]
+name = "paddle-gpu"
+url = "https://www.paddlepaddle.org.cn/packages/stable/cu126/"
+explicit = true
+
+[project.scripts]
+genshin-voiceover = "genshin_voiceover:main"

@@ -22,22 +22,18 @@
 
 1. 克隆或下载本项目
 
-2. 安装依赖：
+2. 安装依赖（使用 uv）：
 ```bash
-pip install mss numpy opencv-python Pillow pygame edge-tts paddlepaddle paddleocr
-```
-
-或使用 requirements.txt：
-```bash
-pip install -r requirements.txt
+uv sync
 ```
 
 ## 使用方法
 
 1. 运行程序：
 ```bash
-python genshin_voiceover.py
+uv run genshin_voiceover.py
 ```
+   或直接双击 `run.bat`
 
 2. 设置字幕区域：
    - 点击「选择区域」按钮，拖动框选游戏字幕位置
@@ -56,7 +52,8 @@ python genshin_voiceover.py
 genshin-voiceover/
 ├── genshin_voiceover.py    # 主程序（单文件架构）
 ├── voiceover_config.json   # 配置文件（自动生成）
-├── requirements.txt        # 依赖列表
+├── pyproject.toml          # 项目配置与依赖管理
+├── run.bat                 # 快速启动脚本
 └── README.md               # 说明文档
 ```
 
@@ -91,6 +88,7 @@ genshin-voiceover/
 - **GUI**: Tkinter（Python 内置）
 - **音频播放**: pygame
 - **截图**: mss
+- **项目管理**: uv
 
 ## 注意事项
 
